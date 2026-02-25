@@ -1,0 +1,51 @@
+﻿<mujoco model="stage_colored_regions">
+  <compiler angle="degree" coordinate="local"/>
+  <option timestep="0.002" gravity="0 0 -9.81" integrator="RK4"/>
+
+  <visual>
+    <quality shadowsize="4096"/>
+    <map znear="0.01"/>
+  </visual>
+
+  <asset>
+    <texture name="grid" type="2d" builtin="checker" width="512" height="512"
+             rgb1="0.2 0.2 0.2" rgb2="0.3 0.3 0.3"/>
+    <material name="grid_mat" texture="grid" texrepeat="8 8" reflectance="0.0"/>
+
+    <material name="region_red_mat" rgba="1.0 0.2 0.2 0.75" specular="0.0" shininess="0.0"/>
+    <material name="region_green_mat" rgba="0.2 0.9 0.2 0.75" specular="0.0" shininess="0.0"/>
+    <material name="region_blue_mat" rgba="0.2 0.4 1.0 0.75" specular="0.0" shininess="0.0"/>
+    <material name="region_yellow_mat" rgba="1.0 0.9 0.1 0.75" specular="0.0" shininess="0.0"/>
+    <material name="region_magenta_mat" rgba="1.0 0.2 0.9 0.75" specular="0.0" shininess="0.0"/>
+  </asset>
+
+  <worldbody>
+    <light name="key" pos="2 2 3" dir="-1 -1 -1" directional="true" castshadow="true"/>
+    <light name="fill" pos="-2 1 2" dir="1 -0.5 -1" directional="true" castshadow="false"/>
+
+    <camera name="main" pos="2.0 -2.5 1.6" xyaxes="0.78 0.62 0  -0.22 0.28 0.93"/>
+
+    <geom name="floor" type="plane" size="5 5 0.1" material="grid_mat" contype="1" conaffinity="1"/>
+
+    <!-- Named floor regions: visual-only and non-collidable -->
+    <geom name="region_living_room" type="box" pos="-2.5 0.0 0.0005" size="1.10 1.10 0.0005"
+          material="region_red_mat" contype="0" conaffinity="0"/>
+    <geom name="region_kitchen" type="box" pos="0.0 1.9 0.0005" size="1.20 1.00 0.0005"
+          material="region_green_mat" contype="0" conaffinity="0"/>
+    <geom name="region_hallway" type="box" pos="0.0 -2.2 0.0005" size="1.00 1.30 0.0005"
+          material="region_blue_mat" contype="0" conaffinity="0"/>
+    <geom name="region_workspace" type="box" pos="2.5 0.0 0.0005" size="1.10 1.10 0.0005"
+          material="region_yellow_mat" contype="0" conaffinity="0"/>
+    <geom name="region_lounge" type="box" pos="0.0 0.0 0.0005" size="1.40 0.90 0.0005"
+          material="region_magenta_mat" contype="0" conaffinity="0"/>
+
+    <!-- Label anchors (site names are shown in viewer when label mode is SITE). -->
+    <site name="living_room" type="sphere" pos="-2.5 0.0 0.03" size="0.02" rgba="1.0 0.9 0.9 0.9"/>
+    <site name="kitchen" type="sphere" pos="0.0 1.9 0.03" size="0.02" rgba="0.9 1.0 0.9 0.9"/>
+    <site name="hallway" type="sphere" pos="0.0 -2.2 0.03" size="0.02" rgba="0.9 0.9 1.0 0.9"/>
+    <site name="workspace" type="sphere" pos="2.5 0.0 0.03" size="0.02" rgba="1.0 1.0 0.9 0.9"/>
+    <site name="lounge" type="sphere" pos="0.0 0.0 0.03" size="0.02" rgba="1.0 0.9 1.0 0.9"/>
+  </worldbody>
+
+  <actuator/>
+</mujoco>

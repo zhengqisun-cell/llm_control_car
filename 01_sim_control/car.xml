@@ -1,0 +1,109 @@
+﻿<mujoco>
+  <compiler autolimits="true"/>
+
+  <asset>
+    <mesh name="chasis" scale=".01 .006 .0015"
+      vertex="
+        9 2 0
+        -10 10 10
+        9 -2 0
+        10 3 -10
+        10 -3 -10
+        -8 10 -10
+        -10 -10 10
+        -8 -10 -10
+        -5 0 20"/>
+  </asset>
+
+  <default>
+    <joint damping=".03" actuatorfrcrange="-2 2"/>
+
+    <default class="wheel">
+      <!-- 增大摩擦以便原地转向时获得足够侧向抓地 -->
+      <geom type="cylinder" size=".03 .01" rgba=".5 .5 1 1" friction="1.2 0.02 0.001"/>
+    </default>
+
+    <default class="decor">
+      <site type="box" rgba=".5 1 .5 1"/>
+    </default>
+  </default>
+
+  <worldbody>
+    <body name="car" pos="0 0 .03">
+      <freejoint/>
+      <!-- Explicit inertia to make the chassis heavier/more stable against rollovers -->
+      <inertial pos="0 0 0.012" mass="3.5" diaginertia="0.025 0.035 0.045"/>
+
+      <geom name="chasis" type="mesh" mesh="chasis" rgba="0 .8 0 1"/>
+
+      <geom name="front_marker"
+            type="box"
+            size=".015 .015 .015"
+            pos=".11 0 .02"
+            rgba="1 0 0 1"/>
+
+      <body name="cam_mount" pos=".13 0 .03" xyaxes="0 -1 0  0 0 1">
+        <camera name="front_cam" pos="0 0 0" quat="1 0 0 0" fovy="60"/> 
+
+        <geom name="fov_ray_1" type="capsule" fromto="0 0 0  0.61584  0.34641 -0.6"
+              size="0.002" rgba="1 1 0 1" contype="0" conaffinity="0" group="3"/>
+        <geom name="fov_ray_2" type="capsule" fromto="0 0 0  0.61584 -0.34641 -0.6"
+              size="0.002" rgba="1 1 0 1" contype="0" conaffinity="0" group="3"/>
+        <geom name="fov_ray_3" type="capsule" fromto="0 0 0 -0.61584  0.34641 -0.6"
+              size="0.002" rgba="1 1 0 1" contype="0" conaffinity="0" group="3"/>
+        <geom name="fov_ray_4" type="capsule" fromto="0 0 0 -0.61584 -0.34641 -0.6"
+              size="0.002" rgba="1 1 0 1" contype="0" conaffinity="0" group="3"/>
+
+        <geom name="fov_edge_top" type="capsule"
+              fromto="-0.61584  0.34641 -0.6  0.61584  0.34641 -0.6"
+              size="0.002" rgba="1 1 0 1" contype="0" conaffinity="0" group="3"/>
+        <geom name="fov_edge_bottom" type="capsule"
+              fromto="-0.61584 -0.34641 -0.6  0.61584 -0.34641 -0.6"
+              size="0.002" rgba="1 1 0 1" contype="0" conaffinity="0" group="3"/>
+        <geom name="fov_edge_left" type="capsule"
+              fromto="-0.61584 -0.34641 -0.6 -0.61584  0.34641 -0.6"
+              size="0.002" rgba="1 1 0 1" contype="0" conaffinity="0" group="3"/>
+        <geom name="fov_edge_right" type="capsule"
+              fromto=" 0.61584 -0.34641 -0.6  0.61584  0.34641 -0.6"
+              size="0.002" rgba="1 1 0 1" contype="0" conaffinity="0" group="3"/>
+      </body>
+
+      <geom name="front_wheel"
+            pos=".08 0 -.015"
+            type="sphere"
+            size=".015"
+            condim="1"
+            priority="1"/>
+
+      <!-- 灏嗛┍鍔ㄨ疆鏀惧埌璐ㄥ績闄勮繎锛岀函杞悜鏃跺噺灏戝钩绉绘紓绉?-->
+      <body name="left_wheel" pos="-.07 .06 0" zaxis="0 1 0">
+        <joint name="left"/>
+        <geom class="wheel"/>
+      </body>
+
+      <body name="right_wheel" pos="-.07 -.06 0" zaxis="0 1 0">
+        <joint name="right"/>
+        <geom class="wheel"/>
+      </body>
+    </body>
+  </worldbody>
+
+  <tendon>
+    <fixed name="forward">
+      <joint joint="left" coef=".5"/>
+      <joint joint="right" coef=".5"/>
+    </fixed>
+    <fixed name="turn">
+      <joint joint="left" coef="-.5"/>
+      <joint joint="right" coef=".5"/>
+    </fixed>
+  </tendon>
+
+  <actuator>
+    <!-- 提高转向力矩以便原地旋转；保持前进力矩适中 -->
+    <!-- 仅当一个电机在用时才提供力矩：通过 ctrlrange 和使用策略实现互斥由上层控制，这里主要提高转向扭矩 -->
+    <motor name="forward" tendon="forward" ctrlrange="-1 1" gear="0.8"/>
+    <motor name="turn" tendon="turn" ctrlrange="-1 1" gear="3.5"/>
+  </actuator>
+</mujoco>
+

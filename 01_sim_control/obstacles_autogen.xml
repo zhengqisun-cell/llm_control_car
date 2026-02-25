@@ -1,0 +1,17 @@
+<mujoco model="autogen_floor_obstacles">
+  <worldbody>
+    <!-- Auto-generated from stage.xml; do not edit manually. -->
+    <geom name="autogen_obstacle_001" type="box" pos="0.000000 -4.250000 0.500000" size="5.000000 0.750000 0.500000" rgba="0.45 0.45 0.45 1" contype="1" conaffinity="1" friction="1.0 0.02 0.001"/>
+    <geom name="autogen_obstacle_002" type="box" pos="-3.000000 -2.300000 0.500000" size="2.000000 1.200000 0.500000" rgba="0.45 0.45 0.45 1" contype="1" conaffinity="1" friction="1.0 0.02 0.001"/>
+    <geom name="autogen_obstacle_003" type="box" pos="3.000000 -2.300000 0.500000" size="2.000000 1.200000 0.500000" rgba="0.45 0.45 0.45 1" contype="1" conaffinity="1" friction="1.0 0.02 0.001"/>
+    <geom name="autogen_obstacle_004" type="box" pos="-1.200000 -1.000000 0.500000" size="0.200000 0.100000 0.500000" rgba="0.45 0.45 0.45 1" contype="1" conaffinity="1" friction="1.0 0.02 0.001"/>
+    <geom name="autogen_obstacle_005" type="box" pos="1.200000 -1.000000 0.500000" size="0.200000 0.100000 0.500000" rgba="0.45 0.45 0.45 1" contype="1" conaffinity="1" friction="1.0 0.02 0.001"/>
+    <geom name="autogen_obstacle_006" type="box" pos="-4.300000 0.000000 0.500000" size="0.700000 1.100000 0.500000" rgba="0.45 0.45 0.45 1" contype="1" conaffinity="1" friction="1.0 0.02 0.001"/>
+    <geom name="autogen_obstacle_007" type="box" pos="-1.300000 1.000000 0.500000" size="0.100000 0.100000 0.500000" rgba="0.45 0.45 0.45 1" contype="1" conaffinity="1" friction="1.0 0.02 0.001"/>
+    <geom name="autogen_obstacle_008" type="box" pos="1.300000 1.000000 0.500000" size="0.100000 0.100000 0.500000" rgba="0.45 0.45 0.45 1" contype="1" conaffinity="1" friction="1.0 0.02 0.001"/>
+    <geom name="autogen_obstacle_009" type="box" pos="4.300000 0.000000 0.500000" size="0.700000 1.100000 0.500000" rgba="0.45 0.45 0.45 1" contype="1" conaffinity="1" friction="1.0 0.02 0.001"/>
+    <geom name="autogen_obstacle_010" type="box" pos="-3.100000 2.000000 0.500000" size="1.900000 0.900000 0.500000" rgba="0.45 0.45 0.45 1" contype="1" conaffinity="1" friction="1.0 0.02 0.001"/>
+    <geom name="autogen_obstacle_011" type="box" pos="3.100000 2.000000 0.500000" size="1.900000 0.900000 0.500000" rgba="0.45 0.45 0.45 1" contype="1" conaffinity="1" friction="1.0 0.02 0.001"/>
+    <geom name="autogen_obstacle_012" type="box" pos="0.000000 3.950000 0.500000" size="5.000000 1.050000 0.500000" rgba="0.45 0.45 0.45 1" contype="1" conaffinity="1" friction="1.0 0.02 0.001"/>
+  </worldbody>
+</mujoco>

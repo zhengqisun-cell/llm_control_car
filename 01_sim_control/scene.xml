@@ -1,0 +1,11 @@
+<mujoco>
+  <include file="stage.xml"/>
+  <include file="obstacles_autogen.xml"/>
+  <include file="car.xml"/>
+
+  <option timestep="0.002"/>
+
+  <visual>
+    <global offwidth="1280" offheight="720"/>
+  </visual>
+</mujoco>

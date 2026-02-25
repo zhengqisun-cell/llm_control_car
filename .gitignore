@@ -1,0 +1,39 @@
+# Python cache
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Virtual environments
+.venv/
+venv/
+env/
+.repo_git/
+
+# IDE / editor
+.vscode/
+.idea/
+
+# OS junk
+.DS_Store
+Thumbs.db
+Desktop.ini
+
+# Logs / temp
+*.log
+*.tmp
+*.bak
+
+# Secrets
+.env
+.env.*
+
+# Simulation outputs
+01_sim_control/photo/
+01_sim_control/runs/
+
+# GroundingDINO generated artifacts / large files
+GroundingDINO/.venv/
+GroundingDINO/outputs/
+GroundingDINO/outputs_export/
+GroundingDINO/weights/
+GroundingDINO/checkpoints/
