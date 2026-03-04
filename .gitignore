@@ -30,6 +30,9 @@ Desktop.ini
 # Simulation outputs
 01_sim_control/photo/
 01_sim_control/runs/
+01_sim_control/_runtime_pick_scene.xml
+01_sim_control/_runtime_pick_place_scene.xml
+MUJOCO_LOG.TXT
 
 # GroundingDINO generated artifacts / large files
 GroundingDINO/.venv/

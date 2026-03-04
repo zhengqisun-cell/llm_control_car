@@ -85,6 +85,60 @@
         <joint name="right"/>
         <geom class="wheel"/>
       </body>
+
+      <!-- 3-link arm: default upright posture when no command -->
+      <!-- joint1: vertical axis (z), joint2/3: horizontal axis (y) -->
+      <!-- mount point is on chassis top center so link1 starts in contact with the car -->
+      <body name="arm_link1" pos="0 0 0.03">
+        <joint name="arm_joint1" type="hinge" axis="0 0 1" range="-180 180" damping="1.2" stiffness="0.0" springref="0" armature="0.03"/>
+        <geom name="arm_base_cap" type="sphere" size="0.012" rgba="0.9 0.2 0.2 1" contype="0" conaffinity="0" mass="0.01"/>
+        <geom name="arm_link1_geom"
+              type="capsule"
+              fromto="0 0 0  0 0 0.09"
+              size="0.009"
+              rgba="0.9 0.6 0.2 1"
+              contype="0"
+              conaffinity="0"
+              mass="0.015"/>
+        <site name="arm_link1_label" type="sphere" pos="0 0 0.045" size="0.006" rgba="1 1 1 1"/>
+
+        <body name="arm_link2" pos="0 0 0.09">
+          <!-- Elbow-up default bias: shoulder pitch positive -->
+          <joint name="arm_joint2" type="hinge" axis="0 1 0" range="-90 90" damping="4.0" stiffness="6.0" springref="35" armature="0.03"/>
+          <geom name="arm_link2_geom"
+                type="capsule"
+                fromto="0 0 0  0 0 0.17"
+                size="0.008"
+                rgba="0.3 0.8 0.9 1"
+                contype="0"
+                conaffinity="0"
+                mass="0.012"/>
+          <site name="arm_link2_label" type="sphere" pos="0 0 0.085" size="0.0055" rgba="1 1 1 1"/>
+
+          <body name="arm_link3" pos="0 0 0.17">
+            <!-- Elbow-up default bias: elbow pitch negative to form upper-elbow posture -->
+            <joint name="arm_joint3" type="hinge" axis="0 1 0" range="-120 120" damping="3.5" stiffness="4.0" springref="-70" armature="0.02"/>
+            <geom name="arm_link3_geom"
+                  type="capsule"
+                  fromto="0 0 0  0 0 0.15"
+                  size="0.007"
+                  rgba="0.8 0.8 0.2 1"
+                  contype="0"
+                  conaffinity="0"
+                  mass="0.010"/>
+            <geom name="arm_ee_pad"
+                  type="sphere"
+                  pos="0 0 0.15"
+                  size="0.018"
+                  rgba="1 0.3 0.3 0.5"
+                  contype="2"
+                  conaffinity="2"
+                  mass="0.003"/>
+            <site name="arm_link3_label" type="sphere" pos="0 0 0.075" size="0.005" rgba="1 1 1 1"/>
+            <site name="arm_ee" type="sphere" pos="0 0 0.15" size="0.011" rgba="1 0.2 0.2 1"/>
+          </body>
+        </body>
+      </body>
     </body>
   </worldbody>
 

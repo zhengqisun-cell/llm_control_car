@@ -57,6 +57,8 @@ PRESET_TASKS = (
     "stop",
     "goto_xy_auto",
     "goto_region",
+    "pick_demo",
+    "pick_and_place",
 )
 
 
@@ -172,22 +174,50 @@ def _resolve_region_target_point(
     return short, tx, ty
 
 
-def _load_obstacle_rects(obstacle_xml: Path = OBSTACLE_XML) -> List[Rect]:
-    if not obstacle_xml.exists():
-        return []
-
-    root = ET.parse(obstacle_xml).getroot()
+def _load_obstacle_rects(
+    obstacle_xml: Path = OBSTACLE_XML,
+    stage_xml: Path = STAGE_XML,
+) -> List[Rect]:
     rects: List[Rect] = []
-    for geom in root.findall(".//worldbody/geom"):
-        if geom.get("type") != "box":
-            continue
-        pos = geom.get("pos", "")
-        size = geom.get("size", "")
-        if not pos or not size:
-            continue
-        px, py, _ = [float(v) for v in pos.split()]
-        sx, sy, _ = [float(v) for v in size.split()]
-        rects.append(Rect(px - sx, px + sx, py - sy, py + sy))
+
+    # 1) Auto-generated blocking areas.
+    if obstacle_xml.exists():
+        root = ET.parse(obstacle_xml).getroot()
+        for geom in root.findall(".//worldbody/geom"):
+            if geom.get("type") != "box":
+                continue
+            pos = geom.get("pos", "")
+            size = geom.get("size", "")
+            if not pos or not size:
+                continue
+            px, py, _ = [float(v) for v in pos.split()]
+            sx, sy, _ = [float(v) for v in size.split()]
+            rects.append(Rect(px - sx, px + sx, py - sy, py + sy))
+
+    # 2) Collidable static stage objects (e.g., named blocks).
+    if stage_xml.exists():
+        root = ET.parse(stage_xml).getroot()
+        for geom in root.findall(".//worldbody/geom"):
+            if geom.get("type") != "box":
+                continue
+            name = str(geom.get("name", "") or "")
+            if name == "floor" or name.startswith("region_"):
+                continue
+            try:
+                contype = int(float(geom.get("contype", "1")))
+                conaffinity = int(float(geom.get("conaffinity", "1")))
+            except Exception:
+                contype, conaffinity = 1, 1
+            if contype == 0 or conaffinity == 0:
+                continue
+            pos = geom.get("pos", "")
+            size = geom.get("size", "")
+            if not pos or not size:
+                continue
+            px, py, _ = [float(v) for v in pos.split()]
+            sx, sy, _ = [float(v) for v in size.split()]
+            rects.append(Rect(px - sx, px + sx, py - sy, py + sy))
+
     return rects
 
 
@@ -327,7 +357,7 @@ def plan_path_xy(
         raise ValueError("safety_margin must be >= 0")
 
     x_min, x_max, y_min, y_max = _load_floor_bounds(stage_xml)
-    rects = _load_obstacle_rects(obstacle_xml)
+    rects = _load_obstacle_rects(obstacle_xml=obstacle_xml, stage_xml=stage_xml)
 
     nx = int(round((x_max - x_min) / grid_step)) + 1
     ny = int(round((y_max - y_min) / grid_step)) + 1
@@ -456,6 +486,33 @@ def build_stop() -> List[dict]:
     return [{"action": "idle"}]
 
 
+def build_pick_demo() -> List[dict]:
+    """
+    Launch pickup demo plugin from car_control.
+    """
+    return [{"action": "plugin", "plugin": "arm_pick_demo", "op": "start"}]
+
+
+def build_pick_and_place(*, object_name: str, region: str) -> List[dict]:
+    """
+    Launch pick-and-place plugin with custom object/region params.
+    """
+    obj = str(object_name or "").strip()
+    reg = str(region or "").strip()
+    if not obj:
+        raise ValueError("object_name is empty")
+    if not reg:
+        raise ValueError("region is empty")
+    return [
+        {
+            "action": "plugin",
+            "plugin": "pick_and_place",
+            "op": "start",
+            "params": {"object": obj, "region": reg},
+        }
+    ]
+
+
 def build_backward_x(distance_m: float, *, linear_speed: float = 0.6, angular_speed: float = 1.0) -> List[dict]:
     """
     Backward x meters while keeping final heading:
@@ -515,7 +572,7 @@ def build_goto_region(
     start_y: float,
     grid_step: float = A_STAR_GRID_STEP,
     safety_margin: float = A_STAR_SAFETY_MARGIN,
-    linear_speed: float = 0.6,
+    linear_speed: float = 1.6,
     angular_speed: float = 1.0,
     stage_xml: Path = STAGE_XML,
 ) -> List[dict]:
@@ -581,5 +638,12 @@ def build_preset_task(name: str, **kwargs) -> List[dict]:
             linear_speed=kwargs.get("linear_speed", 0.6),
             angular_speed=kwargs.get("angular_speed", 1.0),
             stage_xml=kwargs.get("stage_xml", STAGE_XML),
+        )
+    if key == "pick_demo":
+        return build_pick_demo()
+    if key == "pick_and_place":
+        return build_pick_and_place(
+            object_name=kwargs["object_name"],
+            region=kwargs["region"],
         )
     raise KeyError(f"unsupported preset task: {name}")

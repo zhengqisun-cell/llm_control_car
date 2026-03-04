@@ -17,6 +17,10 @@ import mujoco
 import mujoco.viewer
 import imageio
 import numpy as np
+try:
+    import Task_list as task_list
+except Exception:
+    task_list = None
 
 
 HOST = "127.0.0.1"
@@ -38,6 +42,7 @@ GD_SCRIPT = GD_DIR / "demo" / "inference_on_a_image_export.py"
 GD_CONFIG = GD_DIR / "groundingdino" / "config" / "GroundingDINO_SwinB_cfg.py"
 GD_WEIGHTS = GD_DIR / "weights" / "groundingdino_swinb_cogcoor.pth"
 GD_VENV_PYTHON = GD_DIR / ".venv" / "Scripts" / "python.exe"
+ARM_PICK_PLUGIN = BASE_DIR / "arm_pick_demo.py"
 GD_ALL_ELEMENTS_PROMPT = (
     "white cube . red cube . green cube . blue cube . yellow cube . "
     "magenta cube . cube . box . obstacle ."
@@ -292,6 +297,43 @@ car_j0 = model.body_jntadr[car_bid]
 car_qpos_adr = model.jnt_qposadr[car_j0]
 car_qvel_adr = model.jnt_dofadr[car_j0]
 
+# In-sim pick-and-place config (same simulation, no subprocess).
+PICK_PLACE_DEFAULT_OBJECT = "apple"
+PICK_PLACE_DEFAULT_REGION = "fridge"
+PICK_PLACE_OBJECT_CANDIDATES = ("apple", "banana", "hammer", "wrench")
+ARM_LINK2_LEN = 0.17
+ARM_LINK3_LEN = 0.15
+ARM_SHOULDER_H = 0.12
+ARM_PICKUP_RANGE = 0.24
+ARM_PLACE_RANGE = 0.28
+ARM_HOLD_Z_OFFSET = -0.028
+ARM_PICK_Z_BIAS = 0.025
+PICK_PLACE_GOTO_LINEAR = 0.9
+PICK_PLACE_GOTO_ANGULAR = 1.0
+ARM_REST_POSE = np.radians(np.array([0.0, 35.0, -70.0], dtype=float))
+ARM_CARRY_POSE = np.radians(np.array([0.0, 22.0, -58.0], dtype=float))
+ARM_SLEW_RAD_S = np.radians(np.array([120.0, 120.0, 140.0], dtype=float))
+
+arm_joint_names = ["arm_joint1", "arm_joint2", "arm_joint3"]
+arm_joint_qadr = []
+arm_joint_dadr = []
+_arm_ok = True
+for _jn in arm_joint_names:
+    _jid = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_JOINT, _jn)
+    if _jid < 0:
+        _arm_ok = False
+        arm_joint_qadr.append(-1)
+        arm_joint_dadr.append(-1)
+    else:
+        arm_joint_qadr.append(int(model.jnt_qposadr[_jid]))
+        arm_joint_dadr.append(int(model.jnt_dofadr[_jid]))
+arm_ee_sid = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_SITE, "arm_ee")
+arm_ee_pad_gid = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_GEOM, "arm_ee_pad")
+floor_gid = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_GEOM, "floor")
+ARM_RUNTIME_READY = _arm_ok and (arm_ee_sid >= 0) and (arm_ee_pad_gid >= 0) and (floor_gid >= 0)
+if not ARM_RUNTIME_READY:
+    print("[PICK_PLACE_WARN] arm/floor ids missing; in-sim pick_and_place disabled")
+
 realtime_rate = 1.0
 goal_tol = 0.2
 
@@ -339,6 +381,34 @@ cmd_state = {
     "manual_turn": 0.0,
     "speed_lin": max_forward,
     "speed_ang": max_turn,
+    "path_waypoints": [],
+    "path_idx": 0,
+}
+
+plugin_lock = threading.Lock()
+plugin_proc = None
+plugin_name = ""
+
+pick_place_lock = threading.Lock()
+pick_place_state = {
+    "active": False,
+    "state": "idle",
+    "state_enter_t": 0.0,
+    "object_name": "",
+    "region_name": "",
+    "object_bid": -1,
+    "object_gid": -1,
+    "object_qadr": -1,
+    "object_dadr": -1,
+    "place_sid": -1,
+    "place_region_gid": -1,
+    "picked": False,
+    "dropped": False,
+    "grasp_yaw": 0.0,
+    "arm_target": np.array(ARM_REST_POSE, copy=True),
+    "nav_dispatched": False,
+    "nav_goal_x": 0.0,
+    "nav_goal_y": 0.0,
 }
 
 photo_lock = threading.Lock()
@@ -409,6 +479,540 @@ def get_state():
     }
 
 
+def _norm_name(s: str) -> str:
+    return "_".join(str(s or "").strip().lower().replace("-", " ").split())
+
+
+def _solve_ik_elbow_up(r: float, dz: float, l2: float, l3: float):
+    d = math.hypot(r, dz)
+    d = clamp(d, abs(l2 - l3) + 1e-4, l2 + l3 - 1e-4)
+
+    c3 = clamp((d * d - l2 * l2 - l3 * l3) / (2.0 * l2 * l3), -1.0, 1.0)
+    q3_a = math.acos(c3)
+    q3_b = -math.acos(c3)
+
+    q2_a = math.atan2(r, dz) - math.atan2(l3 * math.sin(q3_a), l2 + l3 * math.cos(q3_a))
+    q2_b = math.atan2(r, dz) - math.atan2(l3 * math.sin(q3_b), l2 + l3 * math.cos(q3_b))
+
+    elbow_z_a = l2 * math.cos(q2_a)
+    elbow_z_b = l2 * math.cos(q2_b)
+    if elbow_z_a >= elbow_z_b:
+        return q2_a, q3_a
+    return q2_b, q3_b
+
+
+def _arm_target_for_world_point(car_pos, car_yaw: float, target_world):
+    dx = float(target_world[0] - car_pos[0])
+    dy = float(target_world[1] - car_pos[1])
+    c = math.cos(-car_yaw)
+    s = math.sin(-car_yaw)
+    rel_x = c * dx - s * dy
+    rel_y = s * dx + c * dy
+    yaw = math.atan2(rel_y, rel_x)
+
+    shoulder_z = float(car_pos[2] + ARM_SHOULDER_H)
+    target_z = clamp(float(target_world[2]), shoulder_z - 0.26, shoulder_z + 0.10)
+    dz = target_z - shoulder_z
+    r = clamp(math.hypot(rel_x, rel_y) - 0.010, 0.04, ARM_LINK2_LEN + ARM_LINK3_LEN - 0.015)
+    q2, q3 = _solve_ik_elbow_up(r, dz, ARM_LINK2_LEN, ARM_LINK3_LEN)
+    q2 = clamp(q2, math.radians(-90.0), math.radians(90.0))
+    q3 = clamp(q3, math.radians(-120.0), math.radians(120.0))
+    return yaw, q2, q3
+
+
+def _geoms_in_contact(gid_a: int, gid_b: int) -> bool:
+    if gid_a < 0 or gid_b < 0:
+        return False
+    for i in range(int(data.ncon)):
+        c = data.contact[i]
+        if (int(c.geom1) == gid_a and int(c.geom2) == gid_b) or (int(c.geom1) == gid_b and int(c.geom2) == gid_a):
+            return True
+    return False
+
+
+def _point_in_region_geom_xy(gid: int, x: float, y: float, eps: float = 1e-6) -> bool:
+    if gid < 0:
+        return False
+    p_world = np.array([float(x), float(y), 0.0], dtype=float)
+    center = np.array(data.geom_xpos[gid], dtype=float)
+    rot = np.array(data.geom_xmat[gid], dtype=float).reshape(3, 3)
+    p_local = rot.T @ (p_world - center)
+    sx = float(model.geom_size[gid][0])
+    sy = float(model.geom_size[gid][1])
+    return abs(float(p_local[0])) <= sx + eps and abs(float(p_local[1])) <= sy + eps
+
+
+def _resolve_region_ids(region_name: str):
+    raw = str(region_name or "").strip()
+    norm = _norm_name(raw)
+    alias_map = {
+        "kitchen_subzone": "fridge",
+        "workspace_subzone": "toolbox",
+    }
+    mapped = alias_map.get(norm, "")
+    site_candidates = [raw, norm, mapped]
+    geom_candidates = [raw, norm, mapped, f"region_{norm}"]
+
+    place_sid = -1
+    for n in site_candidates:
+        if not n:
+            continue
+        sid = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_SITE, n)
+        if sid >= 0:
+            place_sid = sid
+            break
+
+    place_region_gid = -1
+    for n in geom_candidates:
+        if not n:
+            continue
+        gid = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_GEOM, n)
+        if gid >= 0:
+            place_region_gid = gid
+            break
+
+    if place_sid < 0:
+        place_sid = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_SITE, PICK_PLACE_DEFAULT_REGION)
+    if place_region_gid < 0:
+        place_region_gid = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_GEOM, PICK_PLACE_DEFAULT_REGION)
+    if place_region_gid < 0:
+        place_region_gid = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_GEOM, "region_kitchen")
+    return int(place_sid), int(place_region_gid)
+
+
+def _resolve_pick_object_ids(object_name: str):
+    raw = str(object_name or "").strip()
+    norm = _norm_name(raw)
+    candidates = [raw, norm]
+    if PICK_PLACE_DEFAULT_OBJECT not in candidates:
+        candidates.append(PICK_PLACE_DEFAULT_OBJECT)
+    candidates.extend([n for n in PICK_PLACE_OBJECT_CANDIDATES if n not in candidates])
+
+    body_name = ""
+    body_id = -1
+    for n in candidates:
+        if not n:
+            continue
+        bid = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, n)
+        if bid >= 0:
+            body_id = int(bid)
+            body_name = str(mujoco.mj_id2name(model, mujoco.mjtObj.mjOBJ_BODY, bid) or n)
+            break
+
+    if body_id < 0:
+        return None
+
+    geom_id = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_GEOM, f"{body_name}_geom")
+    if geom_id < 0 and int(model.body_geomnum[body_id]) > 0:
+        geom_id = int(model.body_geomadr[body_id])
+
+    joint_id = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_JOINT, f"{body_name}_free")
+    if joint_id < 0 and int(model.body_jntnum[body_id]) > 0:
+        joint_id = int(model.body_jntadr[body_id])
+    if joint_id < 0:
+        return None
+
+    qadr = int(model.jnt_qposadr[joint_id])
+    dadr = int(model.jnt_dofadr[joint_id])
+    return {
+        "object_name": body_name,
+        "object_bid": int(body_id),
+        "object_gid": int(geom_id),
+        "object_qadr": qadr,
+        "object_dadr": dadr,
+    }
+
+
+def _pick_place_is_active() -> bool:
+    with pick_place_lock:
+        return bool(pick_place_state.get("active", False))
+
+
+def _start_pick_and_place_in_sim(params=None):
+    if not ARM_RUNTIME_READY:
+        return False, "pick_and_place_unavailable:arm_not_ready"
+    _refresh_plugin_proc()
+    with plugin_lock:
+        if plugin_proc is not None and plugin_proc.poll() is None:
+            return False, f"plugin_busy:{plugin_name}"
+
+    params = params if isinstance(params, dict) else {}
+    obj = str(params.get("object", PICK_PLACE_DEFAULT_OBJECT) or PICK_PLACE_DEFAULT_OBJECT).strip()
+    reg = str(params.get("region", PICK_PLACE_DEFAULT_REGION) or PICK_PLACE_DEFAULT_REGION).strip()
+
+    ids = _resolve_pick_object_ids(obj)
+    if ids is None:
+        return False, f"pick_object_not_found:{obj}"
+
+    place_sid, place_region_gid = _resolve_region_ids(reg)
+    if place_sid < 0 or place_region_gid < 0:
+        return False, f"pick_region_not_found:{reg}"
+
+    with pick_place_lock:
+        if pick_place_state.get("active", False):
+            return False, "plugin_busy:pick_and_place"
+        pick_place_state["active"] = True
+        pick_place_state["state"] = "locate"
+        pick_place_state["state_enter_t"] = float(data.time)
+        pick_place_state["object_name"] = str(ids["object_name"])
+        pick_place_state["region_name"] = str(reg)
+        pick_place_state["object_bid"] = int(ids["object_bid"])
+        pick_place_state["object_gid"] = int(ids["object_gid"])
+        pick_place_state["object_qadr"] = int(ids["object_qadr"])
+        pick_place_state["object_dadr"] = int(ids["object_dadr"])
+        pick_place_state["place_sid"] = int(place_sid)
+        pick_place_state["place_region_gid"] = int(place_region_gid)
+        pick_place_state["picked"] = False
+        pick_place_state["dropped"] = False
+        pick_place_state["grasp_yaw"] = 0.0
+        pick_place_state["arm_target"] = np.array(ARM_REST_POSE, copy=True)
+        pick_place_state["nav_dispatched"] = False
+        pick_place_state["nav_goal_x"] = 0.0
+        pick_place_state["nav_goal_y"] = 0.0
+
+    st = get_state()
+    x, y = st["pos"][0], st["pos"][1]
+    with cmd_lock:
+        cmd_state["action"] = "idle"
+        cmd_state["dest_x"] = float(x)
+        cmd_state["dest_y"] = float(y)
+        cmd_state["dest_yaw"] = None
+        cmd_state["manual_until"] = float(data.time)
+        cmd_state["path_waypoints"] = []
+        cmd_state["path_idx"] = 0
+
+    print(
+        "[PICK_PLACE_START] "
+        f"object={pick_place_state['object_name']} region={reg} "
+        "states=locate->navigate_pick(goto)->reach_pick->grasp->lift_pick->navigate_place(goto)->reach_place->release"
+    )
+    return True, "ok"
+
+
+def _stop_pick_and_place_in_sim(reason: str = "stop"):
+    with pick_place_lock:
+        if not pick_place_state.get("active", False):
+            return True, "already_stopped"
+        obj_dadr = int(pick_place_state.get("object_dadr", -1))
+        pick_place_state["active"] = False
+        pick_place_state["state"] = "idle"
+        pick_place_state["picked"] = False
+        pick_place_state["dropped"] = False
+        pick_place_state["arm_target"] = np.array(ARM_REST_POSE, copy=True)
+        pick_place_state["nav_dispatched"] = False
+        pick_place_state["nav_goal_x"] = 0.0
+        pick_place_state["nav_goal_y"] = 0.0
+    if obj_dadr >= 0:
+        try:
+            data.qvel[obj_dadr : obj_dadr + 6] = 0.0
+        except Exception:
+            pass
+    try:
+        _set_cmd_from_control({"action": "idle"})
+    except Exception:
+        pass
+    print(f"[PICK_PLACE_STOP] reason={reason}")
+    return True, "ok"
+
+
+def _dispatch_pick_place_goto(goal_x: float, goal_y: float):
+    ctrl = {
+        "action": "goto",
+        "target_position": {"x": float(goal_x), "y": float(goal_y), "frame": "world"},
+        "target_pose": {"yaw_rad": 0.0, "frame": "body"},
+        "trajectory_shape": "line",
+        "target_speed": {
+            "linear": float(PICK_PLACE_GOTO_LINEAR),
+            "angular": float(PICK_PLACE_GOTO_ANGULAR),
+        },
+    }
+    return _set_cmd_from_control(ctrl)
+
+
+def _apply_arm_target(dt: float, target):
+    if not ARM_RUNTIME_READY:
+        return
+    for i in range(3):
+        qadr = int(arm_joint_qadr[i])
+        dadr = int(arm_joint_dadr[i])
+        if qadr < 0 or dadr < 0:
+            continue
+        q_now = float(data.qpos[qadr])
+        if i == 0:
+            q_err = wrap_pi(float(target[i] - q_now))
+        else:
+            q_err = float(target[i] - q_now)
+        dq = clamp(q_err, -ARM_SLEW_RAD_S[i] * dt, ARM_SLEW_RAD_S[i] * dt)
+        data.qpos[qadr] = q_now + dq
+        data.qvel[dadr] = 0.0
+
+
+def _step_pick_and_place(st):
+    dt = float(model.opt.timestep)
+    fwd_cmd = 0.0
+    turn_cmd = 0.0
+    override = False
+
+    with pick_place_lock:
+        active = bool(pick_place_state.get("active", False))
+        if not active:
+            target = np.array(ARM_REST_POSE, copy=True)
+            pick_place_state["arm_target"] = target
+            picked = False
+            obj_qadr = -1
+            obj_dadr = -1
+        else:
+            override = False
+            state = str(pick_place_state.get("state", "idle"))
+            sim_t = float(data.time)
+            car_pos = np.array(data.xpos[car_bid], dtype=float)
+            car_yaw = float(st["rpy"][2])
+
+            obj_bid = int(pick_place_state.get("object_bid", -1))
+            obj_gid = int(pick_place_state.get("object_gid", -1))
+            obj_qadr = int(pick_place_state.get("object_qadr", -1))
+            obj_dadr = int(pick_place_state.get("object_dadr", -1))
+            place_sid = int(pick_place_state.get("place_sid", -1))
+            place_region_gid = int(pick_place_state.get("place_region_gid", -1))
+            obj_name = str(pick_place_state.get("object_name", "object"))
+
+            if obj_bid < 0 or place_sid < 0:
+                pick_place_state["active"] = False
+                pick_place_state["state"] = "idle"
+                pick_place_state["nav_dispatched"] = False
+                pick_place_state["nav_goal_x"] = 0.0
+                pick_place_state["nav_goal_y"] = 0.0
+                target = np.array(ARM_REST_POSE, copy=True)
+                pick_place_state["arm_target"] = target
+                picked = False
+                override = False
+                try:
+                    _set_cmd_from_control({"action": "idle"})
+                except Exception:
+                    pass
+                print("[PICK_PLACE_ABORT] missing object/region ids")
+            else:
+                obj_pos = np.array(data.xpos[obj_bid], dtype=float)
+                ee_pos = np.array(data.site_xpos[arm_ee_sid], dtype=float)
+                place_pos = np.array(data.site_xpos[place_sid], dtype=float)
+
+                dx_pick = float(obj_pos[0] - car_pos[0])
+                dy_pick = float(obj_pos[1] - car_pos[1])
+                dist_pick = math.hypot(dx_pick, dy_pick)
+                dx_place = float(place_pos[0] - car_pos[0])
+                dy_place = float(place_pos[1] - car_pos[1])
+                dist_place = math.hypot(dx_place, dy_place)
+                ee_dist_pick = float(np.linalg.norm(obj_pos - ee_pos))
+
+                ee_touch_obj = _geoms_in_contact(arm_ee_pad_gid, obj_gid)
+                obj_touch_floor = _geoms_in_contact(obj_gid, floor_gid)
+                obj_in_place_region = _point_in_region_geom_xy(
+                    place_region_gid,
+                    float(obj_pos[0]),
+                    float(obj_pos[1]),
+                )
+
+                if state == "locate":
+                    print(
+                        f"[PICK_PLACE_LOCATE] {obj_name}=({obj_pos[0]:.3f},{obj_pos[1]:.3f}) "
+                        f"target=({place_pos[0]:.3f},{place_pos[1]:.3f})"
+                    )
+                    pick_place_state["state"] = "navigate_pick"
+                    pick_place_state["state_enter_t"] = sim_t
+                    pick_place_state["nav_dispatched"] = False
+                    pick_place_state["nav_goal_x"] = float(obj_pos[0])
+                    pick_place_state["nav_goal_y"] = float(obj_pos[1])
+                    state = "navigate_pick"
+
+                if state == "navigate_pick":
+                    if not bool(pick_place_state.get("nav_dispatched", False)):
+                        gx = float(pick_place_state.get("nav_goal_x", obj_pos[0]))
+                        gy = float(pick_place_state.get("nav_goal_y", obj_pos[1]))
+                        ok_nav, msg_nav = _dispatch_pick_place_goto(gx, gy)
+                        if ok_nav:
+                            pick_place_state["nav_dispatched"] = True
+                            print(f"[PICK_GOTO] dispatched to_pick target=({gx:.3f},{gy:.3f})")
+                        else:
+                            print(f"[PICK_GOTO_WARN] to_pick dispatch failed: {msg_nav}")
+
+                    if dist_pick < ARM_PICKUP_RANGE:
+                        _set_cmd_from_control({"action": "idle"})
+                        pick_place_state["state"] = "reach_pick"
+                        pick_place_state["state_enter_t"] = sim_t
+                        pick_place_state["nav_dispatched"] = False
+                        print("[PICK_PLACE_NAV] in pickup range, reaching")
+
+                elif state == "reach_pick":
+                    target_pick = np.array([obj_pos[0], obj_pos[1], obj_pos[2] + ARM_PICK_Z_BIAS], dtype=float)
+                    gyaw, q2, q3 = _arm_target_for_world_point(car_pos, car_yaw, target_pick)
+                    pick_place_state["grasp_yaw"] = gyaw
+                    pick_place_state["arm_target"][0] = gyaw
+                    pick_place_state["arm_target"][1] = q2
+                    pick_place_state["arm_target"][2] = q3
+                    if ee_touch_obj:
+                        pick_place_state["picked"] = True
+                        pick_place_state["dropped"] = False
+                        pick_place_state["state"] = "grasp"
+                        pick_place_state["state_enter_t"] = sim_t
+                        print(f"[PICK_PLACE_GRASP] contact success, ee_dist={ee_dist_pick:.3f}")
+
+                elif state == "grasp":
+                    gyaw = float(pick_place_state.get("grasp_yaw", 0.0))
+                    pick_place_state["arm_target"][0] = gyaw
+                    if (sim_t - float(pick_place_state["state_enter_t"])) > 0.25:
+                        pick_place_state["state"] = "lift_pick"
+                        pick_place_state["state_enter_t"] = sim_t
+                        print("[PICK_PLACE_LIFT] lifting before transport")
+
+                elif state == "lift_pick":
+                    gyaw = float(pick_place_state.get("grasp_yaw", 0.0))
+                    pick_place_state["arm_target"][0] = gyaw
+                    pick_place_state["arm_target"][1] = float(ARM_CARRY_POSE[1])
+                    pick_place_state["arm_target"][2] = float(ARM_CARRY_POSE[2])
+                    if (sim_t - float(pick_place_state["state_enter_t"])) > 0.70:
+                        pick_place_state["state"] = "navigate_place"
+                        pick_place_state["state_enter_t"] = sim_t
+                        pick_place_state["nav_dispatched"] = False
+                        pick_place_state["nav_goal_x"] = float(place_pos[0])
+                        pick_place_state["nav_goal_y"] = float(place_pos[1])
+                        print("[PICK_PLACE_NAV] going to target region")
+
+                elif state == "navigate_place":
+                    gyaw = float(pick_place_state.get("grasp_yaw", 0.0))
+                    pick_place_state["arm_target"][0] = gyaw
+                    pick_place_state["arm_target"][1] = float(ARM_CARRY_POSE[1])
+                    pick_place_state["arm_target"][2] = float(ARM_CARRY_POSE[2])
+
+                    if not bool(pick_place_state.get("nav_dispatched", False)):
+                        gx = float(pick_place_state.get("nav_goal_x", place_pos[0]))
+                        gy = float(pick_place_state.get("nav_goal_y", place_pos[1]))
+                        ok_nav, msg_nav = _dispatch_pick_place_goto(gx, gy)
+                        if ok_nav:
+                            pick_place_state["nav_dispatched"] = True
+                            print(f"[PICK_GOTO] dispatched to_place target=({gx:.3f},{gy:.3f})")
+                        else:
+                            print(f"[PICK_GOTO_WARN] to_place dispatch failed: {msg_nav}")
+
+                    if dist_place < ARM_PLACE_RANGE:
+                        _set_cmd_from_control({"action": "idle"})
+                        pick_place_state["state"] = "reach_place"
+                        pick_place_state["state_enter_t"] = sim_t
+                        pick_place_state["nav_dispatched"] = False
+                        print("[PICK_PLACE_PLACE] in place range, lowering")
+
+                elif state == "reach_place":
+                    half_h = float(model.geom_size[obj_gid][2]) if obj_gid >= 0 else 0.03
+                    target_place = np.array([place_pos[0], place_pos[1], half_h + abs(ARM_HOLD_Z_OFFSET)], dtype=float)
+                    pyaw, q2, q3 = _arm_target_for_world_point(car_pos, car_yaw, target_place)
+                    pick_place_state["arm_target"][0] = pyaw
+                    pick_place_state["arm_target"][1] = q2
+                    pick_place_state["arm_target"][2] = q3
+                    if obj_in_place_region and obj_touch_floor:
+                        pick_place_state["state"] = "release"
+                        pick_place_state["state_enter_t"] = sim_t
+                        print("[PICK_PLACE_RELEASE] object in region and touching floor")
+                    elif (sim_t - float(pick_place_state["state_enter_t"])) > 3.0:
+                        print("[PICK_PLACE_WAIT] waiting floor contact")
+
+                elif state == "release":
+                    if not bool(pick_place_state.get("dropped", False)):
+                        pick_place_state["picked"] = False
+                        pick_place_state["dropped"] = True
+                        if obj_dadr >= 0:
+                            data.qvel[obj_dadr : obj_dadr + 6] = 0.0
+                    pick_place_state["arm_target"] = np.array(ARM_REST_POSE, copy=True)
+                    if (sim_t - float(pick_place_state["state_enter_t"])) > 0.8:
+                        pick_place_state["active"] = False
+                        pick_place_state["state"] = "idle"
+                        pick_place_state["nav_dispatched"] = False
+                        pick_place_state["nav_goal_x"] = 0.0
+                        pick_place_state["nav_goal_y"] = 0.0
+                        _set_cmd_from_control({"action": "idle"})
+                        print("[PICK_PLACE_DONE] completed in current simulation")
+                        override = False
+
+                target = np.array(pick_place_state["arm_target"], dtype=float, copy=True)
+                picked = bool(pick_place_state.get("picked", False))
+
+    _apply_arm_target(dt, target)
+
+    if picked and obj_qadr >= 0 and obj_dadr >= 0 and arm_ee_sid >= 0:
+        ee_pos = np.array(data.site_xpos[arm_ee_sid], dtype=float)
+        hold_pos = ee_pos + np.array([0.0, 0.0, ARM_HOLD_Z_OFFSET], dtype=float)
+        data.qpos[obj_qadr : obj_qadr + 3] = hold_pos
+        data.qpos[obj_qadr + 3 : obj_qadr + 7] = np.array([1.0, 0.0, 0.0, 0.0], dtype=float)
+        data.qvel[obj_dadr : obj_dadr + 6] = 0.0
+
+    return override, float(clamp(fwd_cmd, -1.0, 1.0)), float(clamp(turn_cmd, -1.0, 1.0))
+
+
+def _refresh_plugin_proc():
+    global plugin_proc, plugin_name
+    with plugin_lock:
+        if plugin_proc is None:
+            return
+        if plugin_proc.poll() is None:
+            return
+        rc = plugin_proc.returncode
+        print(f"[PLUGIN_EXIT] name={plugin_name} rc={rc}")
+        plugin_proc = None
+        plugin_name = ""
+
+
+def _start_plugin(name: str, params=None):
+    global plugin_proc, plugin_name
+    _refresh_plugin_proc()
+    p = str(name or "").strip().lower()
+    params = params if isinstance(params, dict) else {}
+    if p == "pick_and_place":
+        return _start_pick_and_place_in_sim(params=params)
+    if _pick_place_is_active():
+        return False, "plugin_busy:pick_and_place"
+    if p == "arm_pick_demo":
+        script = ARM_PICK_PLUGIN
+        argv = [sys.executable, str(script)]
+    else:
+        return False, f"unknown_plugin:{p}"
+    if not script.exists():
+        return False, f"plugin_not_found:{script}"
+    with plugin_lock:
+        if plugin_proc is not None and plugin_proc.poll() is None:
+            return False, f"plugin_busy:{plugin_name}"
+        try:
+            plugin_proc = subprocess.Popen(argv, cwd=str(BASE_DIR))
+            plugin_name = p
+            print(f"[PLUGIN_START] name={plugin_name} pid={plugin_proc.pid}")
+        except Exception as e:
+            plugin_proc = None
+            plugin_name = ""
+            return False, f"plugin_start_failed:{e}"
+    return True, "ok"
+
+
+def _stop_plugin(name: str = ""):
+    global plugin_proc, plugin_name
+    _refresh_plugin_proc()
+    p = str(name or "").strip().lower()
+    if p in ("", "pick_and_place"):
+        if _pick_place_is_active():
+            return _stop_pick_and_place_in_sim(reason="cmd_stop")
+        if p == "pick_and_place":
+            return True, "already_stopped"
+    with plugin_lock:
+        if plugin_proc is None or plugin_proc.poll() is not None:
+            plugin_proc = None
+            plugin_name = ""
+            return True, "already_stopped"
+        if p and p != plugin_name:
+            return False, f"plugin_mismatch:running={plugin_name}"
+        try:
+            plugin_proc.terminate()
+            print(f"[PLUGIN_STOP] name={plugin_name}")
+        except Exception as e:
+            return False, f"plugin_stop_failed:{e}"
+    return True, "ok"
+
+
 def pose_server():
     srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -451,8 +1055,31 @@ def _set_cmd_from_control(control):
         return False, "bad_control"
 
     action = control.get("action", "goto")
-    if action not in ("idle", "goto", "circle", "photo", "ctrl", "rotation"):
+    if action not in ("idle", "goto", "circle", "photo", "ctrl", "rotation", "plugin"):
         action = "goto"
+
+    if action == "plugin":
+        plugin = str(control.get("plugin", control.get("name", "")) or "").strip()
+        op = str(control.get("op", "start") or "start").strip().lower()
+        plugin_params = control.get("params", {})
+        if op == "start":
+            ok, msg = _start_plugin(plugin, params=plugin_params)
+            if ok:
+                # Keep base safe while plugin is running.
+                st = get_state()
+                x, y = st["pos"][0], st["pos"][1]
+                with cmd_lock:
+                    cmd_state["action"] = "idle"
+                    cmd_state["dest_x"] = float(x)
+                    cmd_state["dest_y"] = float(y)
+                    cmd_state["dest_yaw"] = None
+                    cmd_state["manual_until"] = float(data.time)
+                    cmd_state["path_waypoints"] = []
+                    cmd_state["path_idx"] = 0
+            return ok, msg
+        if op == "stop":
+            return _stop_plugin(plugin)
+        return False, f"bad_plugin_op:{op}"
 
     if action == "ctrl":
         fwd = float(control.get("forward", 0.0))
@@ -464,6 +1091,8 @@ def _set_cmd_from_control(control):
             cmd_state["manual_fwd"] = clamp(fwd, -max_forward, max_forward)
             cmd_state["manual_turn"] = clamp(trn, -max_turn, max_turn)
             cmd_state["manual_until"] = float(data.time) + dur
+            cmd_state["path_waypoints"] = []
+            cmd_state["path_idx"] = 0
         return True, "ok"
 
     if action == "photo":
@@ -506,6 +1135,8 @@ def _set_cmd_from_control(control):
             cmd_state["manual_turn"] = 0.0
             cmd_state["speed_lin"] = max_forward
             cmd_state["speed_ang"] = max_turn
+            cmd_state["path_waypoints"] = []
+            cmd_state["path_idx"] = 0
         return True, "ok"
 
 
@@ -513,7 +1144,6 @@ def _set_cmd_from_control(control):
         # 鏂版牸寮忔敮鎸?target_position/target_pose/target_speed/trajectory_shape
         tp = control.get("target_position", None)
         pose = control.get("target_pose", None)
-        traj = control.get("trajectory_shape", "line")
         spd = control.get("target_speed", None)
 
         st = get_state()
@@ -521,7 +1151,6 @@ def _set_cmd_from_control(control):
 
         dx = control.get("dest_x", None)
         dy = control.get("dest_y", None)
-        frame = "world"
         if isinstance(tp, dict) and "x" in tp and "y" in tp:
             frame = tp.get("frame", "body")
             if frame == "body":
@@ -546,6 +1175,28 @@ def _set_cmd_from_control(control):
             speed_lin = clamp(float(spd.get("linear", speed_lin)), -max_forward, max_forward)
             speed_ang = clamp(float(spd.get("angular", speed_ang)), -max_turn, max_turn)
 
+        waypoints = []
+        if action == "goto":
+            if task_list is None:
+                print("[A_STAR_WARN] Task_list import failed, fallback straight goto")
+            else:
+                try:
+                    path = task_list.plan_path_xy(
+                        (float(cur_x), float(cur_y)),
+                        (float(dx), float(dy)),
+                        grid_step=task_list.A_STAR_GRID_STEP,
+                        safety_margin=task_list.A_STAR_SAFETY_MARGIN,
+                    )
+                    if len(path) > 1:
+                        waypoints = [(float(px), float(py)) for px, py in path[1:]]
+                        dx, dy = waypoints[0]
+                        print(
+                            f"[A_STAR] waypoints={len(waypoints)} "
+                            f"start=({cur_x:.3f},{cur_y:.3f}) goal=({path[-1][0]:.3f},{path[-1][1]:.3f})"
+                        )
+                except Exception as e:
+                    print(f"[A_STAR_WARN] fallback straight goto: {e}")
+
         with cmd_lock:
             cmd_state["action"] = action
             cmd_state["dest_x"] = float(dx)
@@ -556,6 +1207,8 @@ def _set_cmd_from_control(control):
             cmd_state["last_sim"] = None
             cmd_state["speed_lin"] = speed_lin
             cmd_state["speed_ang"] = speed_ang
+            cmd_state["path_waypoints"] = waypoints if action == "goto" else []
+            cmd_state["path_idx"] = 0
         return True, "ok"
 
     cx = control.get("center_x", None)
@@ -582,6 +1235,8 @@ def _set_cmd_from_control(control):
         cmd_state["dest_yaw"] = None
         cmd_state["speed_lin"] = max_forward
         cmd_state["speed_ang"] = max_turn
+        cmd_state["path_waypoints"] = []
+        cmd_state["path_idx"] = 0
         st = get_state()
         x, y = st["pos"][0], st["pos"][1]
         cmd_state["phi"] = math.atan2(y - cmd_state["center_y"], x - cmd_state["center_x"])
@@ -1174,6 +1829,7 @@ with mujoco.viewer.launch_passive(model, data) as viewer:
         target_sim = start_sim + wall_elapsed * realtime_rate
 
         while data.time < target_sim:
+            _refresh_plugin_proc()
             st = get_state()
             x, y = st["pos"][0], st["pos"][1]
             yaw = st["rpy"][2]
@@ -1193,6 +1849,8 @@ with mujoco.viewer.launch_passive(model, data) as viewer:
                 dest_x = cmd_state["dest_x"]
                 dest_y = cmd_state["dest_y"]
                 dest_yaw = cmd_state.get("dest_yaw", None)
+                path_waypoints = list(cmd_state.get("path_waypoints", []))
+                path_idx = int(cmd_state.get("path_idx", 0))
                 cmd_speed_lin = float(cmd_state.get("speed_lin", max_forward))
                 cmd_speed_ang = float(cmd_state.get("speed_ang", max_turn))
                 # 鍙湁闈?rotation 鍔ㄤ綔鎵嶅洖閫€榛樿閫熷害锛況otation 淇濇寔绾块€熷害涓?0
@@ -1226,6 +1884,8 @@ with mujoco.viewer.launch_passive(model, data) as viewer:
                         cmd_state["dest_y"] = float(y)
                         cmd_state["dest_yaw"] = None
                         cmd_state["manual_until"] = float(data.time)
+                        cmd_state["path_waypoints"] = []
+                        cmd_state["path_idx"] = 0
             else:
                 if action == "circle":
                     gx, gy = _circle_goal(st)
@@ -1260,17 +1920,40 @@ with mujoco.viewer.launch_passive(model, data) as viewer:
                             )
                             u_f = 0.0
                 elif rho < goal_tol:
-                    # 到达后立即刹停并锁定为 idle，防止继续漂移/绕圈
-                    u_f = 0.0
-                    u_t = 0.0
-                    rho_i_acc = 0.0
-                    align_turning = False
-                    with cmd_lock:
-                        cmd_state["action"] = "idle"
-                        cmd_state["dest_x"] = float(x)
-                        cmd_state["dest_y"] = float(y)
-                        cmd_state["dest_yaw"] = None
-                        cmd_state["manual_until"] = float(data.time)
+                    advanced = False
+                    if action == "goto" and path_waypoints and (path_idx + 1) < len(path_waypoints):
+                        nxt_idx = path_idx + 1
+                        nx, ny = path_waypoints[nxt_idx]
+                        with cmd_lock:
+                            # Re-check under lock in case command changed.
+                            if cmd_state.get("action") == "goto":
+                                wps = list(cmd_state.get("path_waypoints", []))
+                                idx_now = int(cmd_state.get("path_idx", 0))
+                                if wps and (idx_now + 1) < len(wps):
+                                    nx, ny = wps[idx_now + 1]
+                                    cmd_state["path_idx"] = idx_now + 1
+                                    cmd_state["dest_x"] = float(nx)
+                                    cmd_state["dest_y"] = float(ny)
+                                    advanced = True
+                        if advanced:
+                            print(
+                                f"[A_STAR_NEXT] idx={nxt_idx + 1}/{len(path_waypoints)} "
+                                f"target=({float(nx):.3f},{float(ny):.3f})"
+                            )
+                    if not advanced:
+                        # 到达最终目标后立即刹停并锁定为 idle，防止继续漂移/绕圈
+                        u_f = 0.0
+                        u_t = 0.0
+                        rho_i_acc = 0.0
+                        align_turning = False
+                        with cmd_lock:
+                            cmd_state["action"] = "idle"
+                            cmd_state["dest_x"] = float(x)
+                            cmd_state["dest_y"] = float(y)
+                            cmd_state["dest_yaw"] = None
+                            cmd_state["manual_until"] = float(data.time)
+                            cmd_state["path_waypoints"] = []
+                            cmd_state["path_idx"] = 0
                 elif rho >= goal_tol:
                     # 先原地对准目标，再直线前进（with hysteresis to avoid chatter）
                     if align_turning:
@@ -1309,17 +1992,6 @@ with mujoco.viewer.launch_passive(model, data) as viewer:
                             0.0,
                             speed_cap,
                         )
-                elif dest_yaw is not None:
-                    rho_i_acc = 0.0
-                    align_turning = False
-                    yaw_err = wrap_pi(float(dest_yaw) - yaw)
-                    if abs(yaw_err) > 0.05:
-                        u_t = clamp(
-                            k_alpha * yaw_err - k_alpha_d * yaw_rate,
-                            -cmd_speed_ang,
-                            cmd_speed_ang,
-                        )
-                        u_f = 0.0
                 else:
                     # 已到达且无额外姿态要求，保持静止
                     u_f = 0.0
@@ -1336,6 +2008,14 @@ with mujoco.viewer.launch_passive(model, data) as viewer:
                 #         u_t = turn_dir * min(cmd_speed_ang, 0.6 * max_turn)
                 #         u_f = min(u_f, 0.2)
                 #         print(f"[AVOID] dist={dist:.2f} lat={lat:.2f} -> turn={u_t:.2f}, forward={u_f:.2f}")
+
+            pick_override, pick_f, pick_t = _step_pick_and_place(st)
+            if pick_override:
+                # In-sim pick-and-place owns base motion while active.
+                u_f = pick_f
+                u_t = pick_t
+                rho_i_acc = 0.0
+                align_turning = False
 
             # Slew-rate limit: prevent sudden command jumps that can tip the car.
             dt_ctrl = float(model.opt.timestep)
@@ -1390,4 +2070,3 @@ with mujoco.viewer.launch_passive(model, data) as viewer:
                 print(f"[ARRIVED] goal=({gx:.3f},{gy:.3f})  pos=({x:.3f},{y:.3f})")
 
         time.sleep(0.001)
-

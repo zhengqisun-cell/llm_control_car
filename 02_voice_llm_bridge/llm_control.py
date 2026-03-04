@@ -19,7 +19,17 @@ client = OpenAI(
 PLAN_ACTIONS = ("idle", "goto", "circle", "ctrl", "rotation", "scan360")
 PLAN_TRAJ = ("line", "arc", "circle", "stop")
 PLAN_FRAMES = ("body", "world")
-PRESET_TASKS = ("forward_x", "backward_x", "turn_left_deg", "turn_right_deg", "stop", "goto_xy_auto", "goto_region")
+PRESET_TASKS = (
+    "forward_x",
+    "backward_x",
+    "turn_left_deg",
+    "turn_right_deg",
+    "stop",
+    "goto_xy_auto",
+    "goto_region",
+    "pick_demo",
+    "pick_and_place",
+)
 DEFAULT_MOVE_M = 0.2
 DEFAULT_TURN_DEG = 90.0
 ALL_ELEMENTS_PROMPT = (
@@ -201,7 +211,7 @@ def route_preset_task(user_text: str) -> dict:
     out = {
         "matched": False,
         "task_name": "",
-        "params": {"x": 0.0, "y": 0.0, "region": ""},
+        "params": {"x": 0.0, "y": 0.0, "region": "", "object": ""},
         "user_reply": "",
         "llm_raw_output": "",
     }
@@ -218,9 +228,11 @@ def route_preset_task(user_text: str) -> dict:
         "- stop: stop immediately (idle)\n"
         "- goto_xy_auto: go to world coordinate (x,y) with auto path planning\n\n"
         "- goto_region: go to named region, e.g. living room / livingroom / kitchen\n\n"
+        "- pick_demo: start pickup plugin demo (arm_pick_demo)\n\n"
+        "- pick_and_place: pick a named block and place it into a named region\n\n"
         "Return strict JSON only:\n"
         "{\"matched\":bool,\"task_name\":string,"
-        "\"params\":{\"x\":number,\"y\":number,\"region\":string},\"user_reply\":string}\n"
+        "\"params\":{\"x\":number,\"y\":number,\"region\":string,\"object\":string},\"user_reply\":string}\n"
         "Rules:\n"
         "1) If command clearly matches one preset, matched=true and choose one task_name.\n"
         "2) If not clear or not covered, matched=false and task_name=\"\".\n"
@@ -230,7 +242,9 @@ def route_preset_task(user_text: str) -> dict:
         "6) Distances/angles must be positive magnitudes; direction is encoded by task_name.\n"
         "7) If scalar parameter is missing/unknown: use x=0.2 for forward/backward, x=90 for turns.\n"
         "8) For stop, set x=y=0 and region=\"\".\n"
-        "9) Do not invent unsupported task names."
+        "9) For pick_demo, set x=y=0 and region=\"\" and object=\"\".\n"
+        "10) For pick_and_place, set params.object and params.region; x=y=0.\n"
+        "11) Do not invent unsupported task names."
     )
     try:
         resp = client.responses.create(
@@ -263,6 +277,7 @@ def route_preset_task(user_text: str) -> dict:
         except Exception:
             y = 0.0
         region = str(params.get("region", "") or "").strip()
+        object_name = str(params.get("object", "") or "").strip()
 
         if task_name not in PRESET_TASKS:
             matched = False
@@ -292,12 +307,24 @@ def route_preset_task(user_text: str) -> dict:
             x = 0.0
             y = 0.0
             region = ""
+        if task_name == "pick_demo":
+            x = 0.0
+            y = 0.0
+            region = ""
+            object_name = ""
+        if task_name == "pick_and_place":
+            x = 0.0
+            y = 0.0
+            if not object_name:
+                object_name = "apple"
+            if not region:
+                region = "fridge"
 
         out.update(
             {
                 "matched": matched,
                 "task_name": task_name,
-                "params": {"x": x, "y": y, "region": region},
+                "params": {"x": x, "y": y, "region": region, "object": object_name},
                 "user_reply": user_reply,
             }
         )

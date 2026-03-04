@@ -247,6 +247,7 @@ def _build_steps_from_preset_route(route_obj: dict, pose_now: dict):
     x = float(params.get("x", 0.0))
     y = float(params.get("y", 0.0))
     region = str(params.get("region", "") or "").strip()
+    object_name = str(params.get("object", "") or "").strip()
 
     if task_name == "stop":
         return task_name, {}, preset_task_list.build_preset_task(task_name)
@@ -259,6 +260,14 @@ def _build_steps_from_preset_route(route_obj: dict, pose_now: dict):
     if task_name == "goto_xy_auto":
         px, py, _ = _pose_xy_yaw(pose_now)
         kwargs = {"x": x, "y": y, "start_x": px, "start_y": py}
+        return task_name, kwargs, preset_task_list.build_preset_task(task_name, **kwargs)
+    if task_name == "pick_demo":
+        return task_name, {}, preset_task_list.build_preset_task(task_name)
+    if task_name == "pick_and_place":
+        kwargs = {
+            "object_name": object_name or "apple",
+            "region": region or "fridge",
+        }
         return task_name, kwargs, preset_task_list.build_preset_task(task_name, **kwargs)
     raise ValueError(f"unsupported preset task: {task_name}")
 

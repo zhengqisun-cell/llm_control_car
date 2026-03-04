@@ -17,6 +17,8 @@
     <material name="region_blue_mat" rgba="0.2 0.4 1.0 0.75" specular="0.0" shininess="0.0"/>
     <material name="region_yellow_mat" rgba="1.0 0.9 0.1 0.75" specular="0.0" shininess="0.0"/>
     <material name="region_magenta_mat" rgba="1.0 0.2 0.9 0.75" specular="0.0" shininess="0.0"/>
+    <material name="subzone_orange_mat" rgba="1.0 0.55 0.10 0.85" specular="0.0" shininess="0.0"/>
+    <material name="subzone_cyan_mat" rgba="0.15 0.95 0.95 0.85" specular="0.0" shininess="0.0"/>
   </asset>
 
   <worldbody>
@@ -38,6 +40,36 @@
           material="region_yellow_mat" contype="0" conaffinity="0"/>
     <geom name="region_lounge" type="box" pos="0.0 0.0 0.0005" size="1.40 0.90 0.0005"
           material="region_magenta_mat" contype="0" conaffinity="0"/>
+    <geom name="fridge" type="box" pos="0.55 2.35 0.0006" size="0.28 0.22 0.0006"
+          material="subzone_orange_mat" contype="0" conaffinity="0"/>
+    <geom name="toolbox" type="box" pos="2.15 -0.55 0.0006" size="0.30 0.24 0.0006"
+          material="subzone_cyan_mat" contype="0" conaffinity="0"/>
+
+    <!-- Default named blocks (2 food + 2 tool), movable for in-sim pick and place -->
+    <body name="apple" pos="0.35 1.55 0.035">
+      <freejoint name="apple_free"/>
+      <geom name="apple_geom" type="box" size="0.035 0.035 0.035"
+            rgba="0.95 0.20 0.20 1" mass="0.06" contype="3" conaffinity="3" friction="1.0 0.02 0.001"/>
+      <site name="apple" type="sphere" pos="0 0 0.040" size="0.012" rgba="1.0 0.85 0.85 0.95"/>
+    </body>
+    <body name="banana" pos="2.80 0.35 0.035">
+      <freejoint name="banana_free"/>
+      <geom name="banana_geom" type="box" size="0.035 0.035 0.035"
+            rgba="0.98 0.88 0.15 1" mass="0.06" contype="3" conaffinity="3" friction="1.0 0.02 0.001"/>
+      <site name="banana" type="sphere" pos="0 0 0.040" size="0.012" rgba="1.0 1.0 0.80 0.95"/>
+    </body>
+    <body name="hammer" pos="-0.30 -0.25 0.035">
+      <freejoint name="hammer_free"/>
+      <geom name="hammer_geom" type="box" size="0.035 0.035 0.035"
+            rgba="0.20 0.45 0.95 1" mass="0.06" contype="3" conaffinity="3" friction="1.0 0.02 0.001"/>
+      <site name="hammer" type="sphere" pos="0 0 0.040" size="0.012" rgba="0.85 0.90 1.0 0.95"/>
+    </body>
+    <body name="wrench" pos="0.55 -2.05 0.035">
+      <freejoint name="wrench_free"/>
+      <geom name="wrench_geom" type="box" size="0.035 0.035 0.035"
+            rgba="0.60 0.60 0.65 1" mass="0.06" contype="3" conaffinity="3" friction="1.0 0.02 0.001"/>
+      <site name="wrench" type="sphere" pos="0 0 0.040" size="0.012" rgba="0.95 0.95 0.98 0.95"/>
+    </body>
 
     <!-- Label anchors (site names are shown in viewer when label mode is SITE). -->
     <site name="living_room" type="sphere" pos="-2.5 0.0 0.03" size="0.02" rgba="1.0 0.9 0.9 0.9"/>
@@ -45,6 +77,8 @@
     <site name="hallway" type="sphere" pos="0.0 -2.2 0.03" size="0.02" rgba="0.9 0.9 1.0 0.9"/>
     <site name="workspace" type="sphere" pos="2.5 0.0 0.03" size="0.02" rgba="1.0 1.0 0.9 0.9"/>
     <site name="lounge" type="sphere" pos="0.0 0.0 0.03" size="0.02" rgba="1.0 0.9 1.0 0.9"/>
+    <site name="fridge" type="sphere" pos="0.55 2.35 0.03" size="0.015" rgba="1.0 0.85 0.70 0.95"/>
+    <site name="toolbox" type="sphere" pos="2.15 -0.55 0.03" size="0.015" rgba="0.75 1.0 1.0 0.95"/>
   </worldbody>
 
   <actuator/>
