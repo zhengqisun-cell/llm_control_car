@@ -11,10 +11,8 @@ MODEL_PLAN = "gpt-4.1-mini"
 MODEL_STT = "gpt-4o-mini-transcribe"
 MODEL_VQA = "gpt-4.1-mini"
 
-# 说明：这里保持你原来的用法（未改动密钥策略），只新增功能函数。
-client = OpenAI(
-    api_key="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"
-)
+# Reads the key from the OPENAI_API_KEY environment variable.
+client = OpenAI()
 
 PLAN_ACTIONS = ("idle", "goto", "circle", "ctrl", "rotation", "scan360")
 PLAN_TRAJ = ("line", "arc", "circle", "stop")

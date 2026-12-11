@@ -19,6 +19,7 @@ python 01_sim_control/car_control.py
 2. Start voice/LLM bridge:
 
 ```bash
+export OPENAI_API_KEY="your-key-here"
 python 02_voice_llm_bridge/voice_bridge.py
 ```
 
